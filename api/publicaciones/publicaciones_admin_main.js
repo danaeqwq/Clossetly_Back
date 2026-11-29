@@ -165,79 +165,135 @@ router.delete("/:id", (req, res) => {
   const columnaId =
     tipo === "compra" ? "id_publicacion_compra" : "Id_publicacion_intercambio";
 
-  db.query(
-    `
-      SELECT pr.Id_usuario AS idUsuario
-      FROM ${tabla} p
-      INNER JOIN prendas pr
-        ON pr.id_prenda = p.id_prenda
-      WHERE p.${columnaId} = ?
-    `,
-    [id],
-  )
-    .then(([publicaciones]) => {
-      if (publicaciones.length === 0) {
+  db.getConnection()
+    .then((conexion) => {
+      return conexion.beginTransaction().then(() => conexion);
+    })
+    .then((conexion) => {
+      return conexion
+        .query(
+          `
+            SELECT pr.Id_usuario AS idUsuario
+            FROM ${tabla} p
+            INNER JOIN prendas pr
+              ON pr.id_prenda = p.id_prenda
+            WHERE p.${columnaId} = ?
+          `,
+          [id],
+        )
+        .then(([publicaciones]) => {
+          if (publicaciones.length === 0) {
+            throw new Error("PUBLICACION_NO_ENCONTRADA");
+          }
+
+          const idUsuario = publicaciones[0].idUsuario;
+
+          if (!idUsuario) {
+            throw new Error("USUARIO_NO_ENCONTRADO");
+          }
+
+          const mensaje = `Tu publicación fue eliminada por el administrador. Motivo: ${motivo.trim()}`;
+
+          return conexion
+            .query(
+              `
+                INSERT INTO \`notificaciónes\` (
+                  Id_usuario,
+                  Id_usuario_origen,
+                  mensaje,
+                  fecha,
+                  visto
+                )
+                VALUES (?, ?, ?, NOW(), 0)
+              `,
+              [idUsuario, idAdmin, mensaje],
+            )
+            .then(() => {
+              if (tipo === "compra") {
+                // Elimina únicamente el producto de los pedidos donde aparece.
+                return conexion.query(
+                  `
+                    DELETE FROM carrito_items
+                    WHERE id_publicacion_compra = ?
+                  `,
+                  [id],
+                );
+              }
+
+              // Elimina las propuestas asociadas a la publicación de intercambio.
+              return conexion.query(
+                `
+                  DELETE FROM propuestas
+                  WHERE publicacion_intercambio = ?
+                `,
+                [id],
+              );
+            })
+            .then(() => {
+              if (tipo === "compra") {
+                // Elimina solamente los pedidos que quedaron vacíos.
+                return conexion.query(
+                  `
+                    DELETE FROM pedidos
+                    WHERE NOT EXISTS (
+                      SELECT 1
+                      FROM carrito_items ci
+                      WHERE ci.Id_pedido = pedidos.Id_pedido
+                    )
+                  `,
+                );
+              }
+            })
+            .then(() => {
+              return conexion.query(
+                `
+                  DELETE FROM ${tabla}
+                  WHERE ${columnaId} = ?
+                `,
+                [id],
+              );
+            })
+            .then(([resultado]) => {
+              if (resultado.affectedRows === 0) {
+                throw new Error("PUBLICACION_NO_ENCONTRADA");
+              }
+
+              return conexion.commit().then(() => {
+                conexion.release();
+
+                res.json({
+                  mensaje:
+                    "Publicación eliminada y notificación enviada correctamente.",
+                  id,
+                  tipo,
+                });
+              });
+            });
+        })
+        .catch((error) => {
+          return conexion.rollback().then(() => {
+            conexion.release();
+            throw error;
+          });
+        });
+    })
+    .catch((error) => {
+      console.error("Error al eliminar la publicación:", error);
+
+      if (error.message === "PUBLICACION_NO_ENCONTRADA") {
         return res.status(404).json({
           mensaje: "Publicación no encontrada.",
         });
       }
 
-      const idUsuario = publicaciones[0].idUsuario;
-
-      if (!idUsuario) {
+      if (error.message === "USUARIO_NO_ENCONTRADO") {
         return res.status(400).json({
           mensaje: "No se pudo identificar al dueño de la publicación.",
         });
       }
 
-      const mensaje = `Tu publicación fue eliminada por el administrador. Motivo: ${motivo.trim()}`;
-
-      return db.query(
-        `
-          INSERT INTO \`notificaciónes\` (
-            Id_usuario,
-            Id_usuario_origen,
-            mensaje,
-            fecha,
-            visto
-          )
-          VALUES (?, ?, ?, NOW(), 0)
-        `,
-        [idUsuario, idAdmin, mensaje],
-      );
-    })
-    .then((resultado) => {
-      if (resultado === undefined) return;
-
-      return db.query(
-        `
-          DELETE FROM ${tabla}
-          WHERE ${columnaId} = ?
-        `,
-        [id],
-      );
-    })
-    .then((resultado) => {
-      if (resultado === undefined) return;
-
-      if (resultado[0].affectedRows === 0) {
-        return res.status(404).json({
-          mensaje: "Publicación no encontrada.",
-        });
-      }
-
-      res.json({
-        mensaje: "Publicación eliminada y notificación enviada correctamente.",
-        id,
-        tipo,
-      });
-    })
-    .catch((error) => {
-      console.error("Error al eliminar la publicación:", error);
-
       res.status(500).json({
-        mensaje:
-          "No se pudo eliminar la publicación ni enviar la notificación.",
+        mensaje: "No se pudo eliminar la publicación.",
       });
     });
 });

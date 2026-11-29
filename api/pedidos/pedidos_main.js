@@ -243,15 +243,20 @@ router.delete("/limpiar", (req, res) => {
     });
 });
 
+// ELIMINAR UN PEDIDO
 router.delete("/:id", (req, res) => {
   const idPedido = req.params.id;
   const idComprador = req.user.id;
 
   db.query(
-    `SELECT id_estado_pedido
-     FROM pedidos
-     WHERE Id_pedido = ?
-     AND id_comprador = ?`,
+    `SELECT
+       p.id_estado_pedido,
+       LOWER(TRIM(REPLACE(ep.estado, '_', ' '))) AS estado
+     FROM pedidos p
+     LEFT JOIN estados_pedidos ep
+       ON p.id_estado_pedido = ep.id_estado_pedido
+     WHERE p.Id_pedido = ?
+     AND p.id_comprador = ?`,
     [idPedido, idComprador],
   )
     .then(([pedidos]) => {
@@ -262,13 +267,17 @@ router.delete("/:id", (req, res) => {
         return null;
       }
 
-      if (pedidos[0].id_estado_pedido !== null) {
+      const pedido = pedidos[0];
+
+      // No permite eliminar pedidos confirmados.
+      if (pedido.estado === "confirmado") {
         res.status(400).json({
-          mensaje: "No se puede eliminar un pedido que ya está en proceso.",
+          mensaje: "No se puede eliminar un pedido confirmado.",
         });
         return null;
       }
 
+      // Permite eliminar pedidos sin estado, en contacto o completados.
       return db.query(
         `DELETE FROM carrito_items
          WHERE Id_pedido = ?`,
@@ -303,4 +312,4 @@ router.delete("/:id", (req, res) => {
     });
 });
 
-module.exports = router;
+module.exports = router;  
