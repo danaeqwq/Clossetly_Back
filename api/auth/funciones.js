@@ -10,7 +10,6 @@ async function hashPass(passNueva) {
         passNueva,
         parseInt(SALT_ROUNDS)
     );
-
     return hash;
 }
 
